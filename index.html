@@ -1,4 +1,4 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Facility VR | Lobby prototype</title><script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script><style>body{margin:0}#nav{position:fixed;z-index:10;top:12px;left:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}button{pointer-events:auto;background:#20252a;color:#fff;border:1px solid #8c9193;border-radius:6px;padding:10px;font:600 12px system-ui}#note{position:fixed;bottom:12px;left:12px;z-index:9;color:white;background:#171a1ddd;padding:8px;font:12px system-ui;pointer-events:none;max-width:68%}</style>
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Facility VR | Movement prototype 0.2</title><script src="https://aframe.io/releases/1.8.0/aframe.min.js"></script><style>body{margin:0}#nav{position:fixed;z-index:10;top:12px;left:12px;right:12px;display:flex;gap:6px;flex-wrap:wrap;pointer-events:none}button{pointer-events:auto;background:#20252a;color:#fff;border:1px solid #8c9193;border-radius:6px;padding:10px;font:600 12px system-ui}#note{position:fixed;bottom:12px;left:12px;z-index:9;color:white;background:#171a1ddd;padding:8px;font:12px system-ui;pointer-events:none;max-width:68%} #movePad{position:fixed;bottom:62px;right:14px;z-index:12;display:grid;grid-template-columns:repeat(3,42px);gap:4px;touch-action:none}#movePad button{height:42px;font-size:17px;touch-action:none;padding:0} </style>
 <script>
 AFRAME.registerComponent('facility',{init:function(){
 const T=AFRAME.THREE, root=this.el.object3D; let seed=71; const rand=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/4294967296;
@@ -31,6 +31,72 @@ for(let i=0;i<5;i++){let x=-34+i*2.6;box(x,.55,-5.5,2,1.1,1.7,dark);cyl(x,1.21,-
 // Placeholder mirror panel and leaderboard, intentionally not live.
 box(-30,2.05,6.72,5.6,3.5,.18,steel);let mirror=new T.MeshStandardMaterial({color:'#83949b',metalness:.15,roughness:.28});box(-30,2.05,6.60,5.3,3.2,.05,mirror);sign('MIRROR - PREVIEW',-30,3.95,6.54,4,.55,Math.PI);sign('LEADERBOARD',-23.5,3.25,6.74,4.5,.75,Math.PI);for(let i=0;i<5;i++)sign('#'+(i+1)+'     ---',-23.5,2.65-i*.42,6.74,4.1,.36,Math.PI);sign('BACK TO LOBBY',-20.25,3.7,0,4,.75,-Math.PI/2);
 }});
-</script></head><body><div id="nav"><button onclick="view('lobby')">Regular lobby</button><button onclick="view('tunnel')">Cosmetics tunnel</button><button onclick="view('shop')">Shop preview</button></div><div id="note">Prototype · drag to look around · preview buttons change viewpoint. Gameplay not added.</div><a-scene renderer="antialias: true; colorManagement: true" background="color: #292b2c" xr-mode-ui="enabled: true" vr-mode-ui="enabled: true"><a-entity facility></a-entity><a-light type="ambient" color="#e7decb" intensity="0.72"></a-light><a-light type="hemisphere" color="#e5e9ed" groundColor="#77614d" intensity="1.0"></a-light><a-light type="directional" color="#fff0d8" intensity="1.25" position="-4 9 5"></a-light><a-light type="point" color="#fff1dc" intensity="0.8" distance="18" position="-28 4 0"></a-light><a-entity id="rig" position="0 0 7.5"><a-camera id="cam" position="0 1.65 0" wasd-controls="enabled: false" look-controls="touchEnabled: true"></a-camera><a-entity laser-controls="hand: left"></a-entity><a-entity laser-controls="hand: right"></a-entity></a-entity></a-scene><script>
-function view(v){const p={lobby:[0,0,7.5,0],tunnel:[-10,0,0,90],shop:[-26,0,2.7,0]}[v];const rig=document.getElementById('rig');rig.setAttribute('position',`${p[0]} ${p[1]} ${p[2]}`);rig.setAttribute('rotation',`0 ${p[3]} 0`)}const s=document.querySelector('a-scene');s.addEventListener('enter-vr',()=>{document.getElementById('nav').style.display='none';document.getElementById('note').style.display='none'});s.addEventListener('exit-vr',()=>{document.getElementById('nav').style.display='flex';document.getElementById('note').style.display='block'});
+// Ground-level navigation and arm-pull locomotion prototype.
+AFRAME.registerComponent('arm-move', {
+  init: function () {
+    const T=AFRAME.THREE;
+    this.velocity=new T.Vector3(); this.last={}; this.jumpCooldown=0;
+    this.phone=new Set(); this.dir=new T.Vector3();
+    const reset=()=>{this.velocity.set(0,0,0);this.last={};this.jumpCooldown=0;this.phone.clear();};
+    this.reset=reset;
+    this.el.sceneEl.addEventListener('enter-vr',()=>{reset();this.el.object3D.rotation.set(0,0,0);this.el.object3D.position.set(0,0,7.5);});
+    this.el.sceneEl.addEventListener('exit-vr',reset);
+    window.addEventListener('blur',reset);
+    document.addEventListener('visibilitychange',reset);
+    for(const b of document.querySelectorAll('[data-move]')) {
+      b.addEventListener('pointerdown',e=>{e.preventDefault();b.setPointerCapture(e.pointerId);this.phone.add(b.dataset.move);});
+      for(const ev of ['pointerup','pointercancel','lostpointercapture']) b.addEventListener(ev,()=>this.phone.delete(b.dataset.move));
+    }
+  },
+  // Passable area is the union of the atrium, four corridors and shop.
+  inside: function(x,z){
+    const rect=(l,r,b,t)=>x>=l&&x<=r&&z>=b&&z<=t;
+    if(!(rect(-11.75,11.75,-9.75,9.75)||rect(-20.15,-11.65,-2.35,2.35)||rect(-35.75,-20,-6.75,6.75)||[-7,0,7].some(c=>rect(c-1.75,c+1.75,-17.7,-9.65))))return false;
+    // Planter, crates, and cosmetic display bases.
+    if((x-1.8)**2+z*z<2.2**2)return false;
+    if([[-10,6],[10,6],[-9,-6],[9,-6]].some(([a,b])=>Math.abs(x-a)<.66&&Math.abs(z-b)<.66))return false;
+    if([-34,-31.4,-28.8,-26.2,-23.6].some(a=>Math.abs(x-a)<1&&Math.abs(z+5.5)<.85))return false;
+    return true;
+  },
+  fits:function(x,z){const r=.24;return [[0,0],[r,0],[-r,0],[0,r],[0,-r],[r*.707,r*.707],[-r*.707,r*.707],[r*.707,-r*.707],[-r*.707,-r*.707]].every(([a,b])=>this.inside(x+a,z+b));},
+  move:function(dx,dz,hx,hz){const p=this.el.object3D.position;const steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dz))/.07));for(let i=0;i<steps;i++){if(this.fits(p.x+hx+dx/steps,p.z+hz))p.x+=dx/steps;else this.velocity.x=0;if(this.fits(p.x+hx,p.z+hz+dz/steps))p.z+=dz/steps;else this.velocity.z=0;}},
+  tick:function(time,delta){
+    if(!delta||delta>120){this.reset();return;}
+    const dt=Math.min(delta/1000,.05), scene=this.el.sceneEl, rig=this.el.object3D, p=rig.position;
+    const xr=scene.renderer&&scene.renderer.xr; const immersive=scene.is('vr-mode');
+    let vx=0,vz=0,hy=0,hx=0,hz=0,n=0;
+    if(immersive){
+      const session=xr&&xr.getSession(),frame=xr&&xr.getFrame&&xr.getFrame(),ref=xr&&xr.getReferenceSpace();
+      if(!session||!frame||!ref){this.reset();return;}
+      const viewer=frame.getViewerPose(ref);if(!viewer){this.reset();return;}
+      hx=viewer.transform.position.x;hz=viewer.transform.position.z;
+      const next={};
+      for(const source of session.inputSources){
+        if(!source.gripSpace||!source.gamepad||!['left','right'].includes(source.handedness))continue;
+        const pose=frame.getPose(source.gripSpace,ref);if(!pose)continue;
+        const q=pose.transform.position,b=source.gamepad.buttons;
+        const active=!!((b[0]&&(b[0].pressed||b[0].value>.55))||(b[1]&&(b[1].pressed||b[1].value>.55)));
+        const prev=this.last[source.handedness];next[source.handedness]={x:q.x,y:q.y,z:q.z,active};
+        if(active&&prev&&prev.active){
+          const dx=prev.x-q.x,dy=prev.y-q.y,dz=prev.z-q.z;
+          if(Math.hypot(dx,dy,dz)<.20){vx+=dx/dt*1.8;vz+=dz/dt*1.8;hy+=dy/dt;n++;}
+        }
+      }
+      this.last=next;
+      if(n){vx/=n;vz/=n;hy/=n;}
+    }else{
+      this.last={};const cam=scene.camera;if(cam&&this.phone.size){cam.getWorldDirection(this.dir);this.dir.y=0;if(this.dir.lengthSq()<.001)this.dir.set(0,0,-1);this.dir.normalize();const forward=Number(this.phone.has('f'))-Number(this.phone.has('b'));const right=Number(this.phone.has('r'))-Number(this.phone.has('l'));vx=(this.dir.x*forward-this.dir.z*right)*2.3;vz=(this.dir.z*forward+this.dir.x*right)*2.3;n=1;}
+    }
+    const speed=Math.hypot(vx,vz);if(speed>3.5){vx*=3.5/speed;vz*=3.5/speed;}
+    const blend=1-Math.exp(-dt*(n?14:8));this.velocity.x+=(vx-this.velocity.x)*blend;this.velocity.z+=(vz-this.velocity.z)*blend;
+    this.jumpCooldown=Math.max(0,this.jumpCooldown-dt);
+    // Small virtual hop on a downward arm pull while holding grip/trigger.
+    if(immersive&&n&&hy>1.2&&p.y<=.001&&this.jumpCooldown===0){this.velocity.y=Math.min(2.7,hy*1.35);this.jumpCooldown=.75;}
+    if(p.y>0||this.velocity.y>0){this.velocity.y-=9.8*dt;p.y=Math.max(0,p.y+this.velocity.y*dt);if(p.y===0)this.velocity.y=0;}
+    this.move(this.velocity.x*dt,this.velocity.z*dt,hx,hz);
+  }
+});
+
+</script></head><body><div id="nav"><button onclick="view('lobby')">Regular lobby</button><button onclick="view('tunnel')">Cosmetics tunnel</button><button onclick="view('shop')">Shop preview</button></div><div id="movePad"><span></span><button data-move="f" aria-label="Forward">▲</button><span></span><button data-move="l" aria-label="Left">◀</button><button data-move="b" aria-label="Back">▼</button><button data-move="r" aria-label="Right">▶</button></div><div id="note">V0.2 · drag to look, arrows to move. In VR: hold grip or trigger and gently pull arms backward to move.</div><a-scene webxr="referenceSpaceType: local-floor" renderer="antialias: true; colorManagement: true" background="color: #292b2c" xr-mode-ui="enabled: true" vr-mode-ui="enabled: true"><a-entity facility></a-entity><a-light type="ambient" color="#e7decb" intensity="0.72"></a-light><a-light type="hemisphere" color="#e5e9ed" groundColor="#77614d" intensity="1.0"></a-light><a-light type="directional" color="#fff0d8" intensity="1.25" position="-4 9 5"></a-light><a-light type="point" color="#fff1dc" intensity="0.8" distance="18" position="-28 4 0"></a-light><a-entity id="rig" arm-move position="0 0 7.5"><a-camera id="cam" position="0 1.65 0" wasd-controls="enabled: false" look-controls="touchEnabled: true"></a-camera><a-entity laser-controls="hand: left"></a-entity><a-entity laser-controls="hand: right"></a-entity></a-entity></a-scene><script>
+function view(v){const p={lobby:[0,0,7.5,0],tunnel:[-10,0,0,90],shop:[-26,0,2.7,0]}[v];const rig=document.getElementById('rig');rig.setAttribute('position',`${p[0]} ${p[1]} ${p[2]}`);rig.setAttribute('rotation',`0 ${p[3]} 0`);rig.components['arm-move']?.reset()}const s=document.querySelector('a-scene');s.addEventListener('enter-vr',()=>{document.getElementById('nav').style.display='none';document.getElementById('movePad').style.display='none';document.getElementById('note').style.display='none'});s.addEventListener('exit-vr',()=>{document.getElementById('nav').style.display='flex';document.getElementById('movePad').style.display='grid';document.getElementById('note').style.display='block'});
 </script></body></html>
